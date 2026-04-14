@@ -69,6 +69,23 @@ function clearCursor() {
     cursorCtx.clearRect(0, 0, cursorCanvas.width, cursorCanvas.height);
 }
 
+// nach clearCursor()
+function showMessage(text) {
+    document.getElementById("messageBoxText").textContent = text;
+    document.getElementById("messageBoxBtn").style.display = "block";  // OK Button sichtbar
+    document.getElementById("messageBox").style.display = "flex";
+}
+
+function showBlockingMessage(text) {
+    document.getElementById("messageBoxText").textContent = text;
+    document.getElementById("messageBoxBtn").style.display = "none";   // OK Button versteckt
+    document.getElementById("messageBox").style.display = "flex";
+}
+
+function hideMessage() {
+    document.getElementById("messageBox").style.display = "none";
+}
+
 // --- SignalR ---
 const serverUrl = window.location.hostname === "localhost" ||
     window.location.hostname === "127.0.0.1"
@@ -90,13 +107,11 @@ connection.on("ReceiveLine", (stroke) => {
 
 connection.on("FullRedraw", (strokes) => {
     allStrokes = strokes;
-    debugger;
     redrawAll();
     if (myRole) updateInkFromStrokes();
 });
 
 connection.on("GameReset", () => {
-    debugger;
     connection.invoke("RequestWords", myRole);
 });
 
@@ -104,20 +119,17 @@ connection.on("InkUpdate", (remaining, maxInk) => {
     updateInkBar(remaining, maxInk);
 });
 
-connection.on("NewGameVoteUpdate", (votes) => { //here
+connection.on("NewGameVoteUpdate", (votes) => {
     const myVoteActive = votes.includes(myRole);
     document.getElementById("btnNewGame").classList.toggle("active", myVoteActive);
-    const hint = document.getElementById("newGameHint");
-    if (votes.length === 0) {
-        hint.textContent = "";
-    } else if (votes.includes("player1") && !votes.includes("player2")) {
-        hint.textContent = "⏳ Waiting for Player 2...";
-    } else if (votes.includes("player2") && !votes.includes("player1")) {
-        hint.textContent = "⏳ Waiting for Player 1...";
+
+    if (myVoteActive && votes.length === 1) {
+        // Ich habe gevoted, warte auf anderen
+        document.getElementById("newGameModal").style.display = "flex";
+    } else {
+        document.getElementById("newGameModal").style.display = "none";
     }
 });
-
-connection.start().catch(err => console.error(err));
 
 // --- Ink UI ---
 function updateInkBar(remaining, maxInk) {
@@ -125,7 +137,7 @@ function updateInkBar(remaining, maxInk) {
     const bar = document.getElementById("inkBar");
     bar.style.width = Math.max(0, pct) + "%";
     bar.style.background = pct > 50 ? "#27ae60" : pct > 20 ? "#f39c12" : "#e74c3c";
-    document.getElementById("inkLabel").textContent = `Tinte: ${Math.round(pct)}%`;
+    document.getElementById("inkLabel").textContent = `Ink: ${Math.round(pct)}%`;
 }
 function updateInkFromStrokes() {
     const used = allStrokes
@@ -178,13 +190,42 @@ function findStrokesInRadius(px, py) {
         .map(s => s.id);
 }
 
-// --- Role ---
-function selectRole(role) {
+connection.on("Kicked", () => {
+    isDrawing = false;
+    myRole = null;
+    document.getElementById("roleScreen").style.display = "flex";
+    showMessage("Someone took your place!");
+});
+
+connection.on("RoleAccepted", (role) => {
+    finalizeRoleSelection(role);
+});
+
+connection.on("UpdateOccupiedRoles", (occupiedRoles) => {
+    console.log("Occupied roles updated:", occupiedRoles);
+    
+    const buttons = document.querySelectorAll(".roleBtn");
+    buttons.forEach(btn => {
+        // Determine role based on class
+        let role = "";
+        if (btn.classList.contains("player1")) role = "player1";
+        else if (btn.classList.contains("player2")) role = "player2";
+        else if (btn.classList.contains("guesser")) role = "guesser";
+
+        if (occupiedRoles.includes(role)) {
+            btn.classList.add("occupied");
+        } else {
+            btn.classList.remove("occupied");
+        }
+    });
+});
+
+function finalizeRoleSelection(role) {
     myRole = role;
     document.getElementById("roleScreen").style.display = "none";
     document.getElementById("roleLabel").textContent =
-        role === "player1" ? "✏️ Player 1" :
-        role === "player2" ? "✏️ Player 2" : "🔍 Guesser";
+        role === "player1" ? "Player 1" :
+        role === "player2" ? "Player 2" : "Guesser";
 
     const isPlayer = role !== "guesser";
     canvas.style.pointerEvents = isPlayer ? "auto" : "none";
@@ -198,7 +239,18 @@ function selectRole(role) {
     updateInkFromStrokes();
 }
 
+// --- Role ---
+function selectRole(role) {
+    connection.invoke("JoinRole", role);
+}
+
 function changeRole() {
+    // Notify server we are leaving the role so others can take it
+    if (myRole) {
+        connection.invoke("LeaveRole");
+    }
+    
+    myRole = null; // Reset local role
     document.getElementById("roleScreen").style.display = "flex";
 }
 
@@ -223,6 +275,11 @@ function clearMine() {
 function voteNewGame() {
     if (!myRole || myRole === "guesser") return;
     connection.invoke("VoteNewGame", myRole);
+}
+
+function cancelNewGame() {
+    document.getElementById("newGameModal").style.display = "none";
+    connection.invoke("VoteNewGame", myRole); // Toggle off
 }
 
 // --- Drawing ---
@@ -264,10 +321,36 @@ connection.on("ReceiveWordOptions", (words) => {
 function selectWord(word) {
     myWord = word;
     document.getElementById("wordScreen").style.display = "none";
-    // Optional: Wort in der TopBar anzeigen
     document.getElementById("roleLabel").textContent =
         myRole === "player1" ? `✏️ P1: ${word}` : `✏️ P2: ${word}`;
+
+    // Server informieren dass Wort gewählt
+    connection.invoke("ConfirmWordSelected", myRole);
 }
+
+connection.on("WaitingForWord", () => {
+    showBlockingMessage("Word chosen!\n\nWaiting for the other player...");
+});
+
+connection.on("StartCountdown", (seconds) => {
+    hideMessage(); // WaitingForWord Message schließen falls offen
+    const overlay = document.getElementById("countdownOverlay");
+    const num = document.getElementById("countdownNumber");
+    overlay.style.display = "flex";
+    let count = seconds;
+    num.textContent = count;
+
+    const interval = setInterval(() => {
+        count--;
+        if (count <= 0) {
+            clearInterval(interval);
+            overlay.style.display = "none";
+            // Spiel startet – Zeichnen freischalten
+        } else {
+            num.textContent = count;
+        }
+    }, 1000);
+});
 
 function draw(e) {
     const pos = getPos(e);
@@ -310,6 +393,10 @@ function draw(e) {
     lastX = pos.x;
     lastY = pos.y;
 }
+
+connection.start().then(() => {
+    console.log("Connected to Hub");
+}).catch(err => console.error(err));
 
 function stopDraw() { isDrawing = false; }
 
