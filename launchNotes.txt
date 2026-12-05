@@ -3,7 +3,7 @@
 git pull
 docker build -t copycat .
 docker stop copycat && docker rm copycat
-docker run -d -p 3836:8080 --name copycat copycat
+docker run -d -p 127.0.0.1:3836:8080 --restart unless-stopped --name copycat copycat
 
 
 sudo nginx -t
