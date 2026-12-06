@@ -4,7 +4,7 @@ let isGreen = false;
 const serverUrl = window.location.hostname === "localhost" ||
     window.location.hostname === "127.0.0.1"
     ? "http://localhost:5142"      // lokal
-    : "https://tkroeger.com/button";   // production
+    : `${window.location.origin}/button`;   // production: gleiche Domain wie die Seite
 
 const connection = new signalR.HubConnectionBuilder()
     .withUrl(`${serverUrl}/buttonHub`)
